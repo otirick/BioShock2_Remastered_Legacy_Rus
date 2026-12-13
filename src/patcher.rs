@@ -6,32 +6,7 @@ use std::path::{Path, PathBuf};
 pub const BACKUP_REL: &str = r"Install_Rus_Legacy\Backup";
 
 pub const TEXT_SWFS: &[&str] = &[
-    "ControlsContainer.swf",
-    "craftingStation.swf",
-    "CutsceneContainer.swf",
     "fonts.swf",
-    "HUDPC.swf",
-    "ingamemanual.swf",
-    "maps_Abyss.swf",
-    "maps_DLC4_Minerva_A.swf",
-    "maps_DLC4_Minerva_B.swf",
-    "maps_DLC4_Minerva_C.swf",
-    "maps_DLC_EdenCellblock.swf",
-    "maps_DLC_GalleryCarousel.swf",
-    "maps_DLC_GhettoMarket.swf",
-    "maps_DLC_PreludePool.swf",
-    "maps_DLC_RedlightChurch.swf",
-    "maps_DLC_WelcomeBack.swf",
-    "maps_Eden.swf",
-    "maps_Education.swf",
-    "maps_Gallery.swf",
-    "maps_Ghetto.swf",
-    "maps_Gulag.swf",
-    "maps_Prelude2.swf",
-    "maps_Redlight.swf",
-    "maps_WelcomeBack.swf",
-    "PlasmidEquipStation.swf",
-    "sharedlibrary.swf",
 ];
 
 pub const FSB_NAMES: &[&str] = &[
@@ -75,6 +50,7 @@ pub struct InstallOptions {
     pub game_dir: PathBuf,
     pub data_dir: PathBuf,
     pub install_text: bool,
+    pub install_lore_ru: bool,
     pub install_voice: bool,
     pub create_backup: bool,
 }
@@ -439,12 +415,26 @@ where
             ));
         }
 
-        on_progress(2, "Установка перевода текста (Localizedint.lbf)...");
+        let lore_lbf = src_pc.join("Localizedint_lore_ru.lbf");
+        let use_lore_ru = opts.install_lore_ru && lore_lbf.is_file();
+        let src_lbf = if use_lore_ru {
+            lore_lbf
+        } else {
+            src_pc.join("Localizedint.lbf")
+        };
+        on_progress(
+            2,
+            if use_lore_ru {
+                "Установка перевода текста + новых дневников и газет (Localizedint.lbf)..."
+            } else {
+                "Установка перевода текста (Localizedint.lbf, новые дневники на англ.)..."
+            },
+        );
         let dst_lbf = game_pc.join("Localizedint.lbf");
         if opts.create_backup {
             backup_file_if_missing(&dst_lbf, &bak_pc.join("Localizedint.lbf"))?;
         }
-        fs::copy(src_pc.join("Localizedint.lbf"), &dst_lbf)
+        fs::copy(&src_lbf, &dst_lbf)
             .map_err(|e| format!("Ошибка копирования Localizedint.lbf: {}", e))?;
 
         let src_fm = src_pc.join("FlashMovies");
@@ -475,7 +465,7 @@ where
         }
         on_progress(
             30,
-            "Перевод текста и интерфейса установлен (все 26 кэшей .swf.gsc очищены).",
+            "Перевод текста и шрифтов установлен (кэш fonts.swf.gsc очищен, интерфейс Legacy Edition сохранён).",
         );
     }
 

@@ -97,6 +97,7 @@ const ID_PROGRESS: isize = 107;
 const ID_EDIT_LOG: isize = 108;
 const ID_BTN_INSTALL: isize = 109;
 const ID_BTN_UNINSTALL: isize = 110;
+const ID_CHK_LORE: isize = 111;
 
 #[repr(C)]
 struct WNDCLASSEXW {
@@ -308,6 +309,7 @@ fn msgbox(owner: HWND, text: &str, title: &str, flags: u32) -> i32 {
 struct SharedState {
     data_dir: PathBuf,
     has_text: bool,
+    has_lore: bool,
     has_voice: bool,
     busy: bool,
     pending_logs: Vec<(u32, String)>,
@@ -320,11 +322,22 @@ fn set_controls_enabled(hwnd: HWND, enabled: bool) {
     let st = STATE.get().unwrap().lock().unwrap();
     let e = if enabled { 1 } else { 0 };
     unsafe {
+        let text_checked =
+            SendMessageW(GetDlgItem(hwnd, ID_CHK_TEXT as i32), BM_GETCHECK, 0, 0) as usize
+                == BST_CHECKED;
         EnableWindow(GetDlgItem(hwnd, ID_EDIT_PATH as i32), e);
         EnableWindow(GetDlgItem(hwnd, ID_BTN_BROWSE as i32), e);
         EnableWindow(
             GetDlgItem(hwnd, ID_CHK_TEXT as i32),
             if enabled && st.has_text { 1 } else { 0 },
+        );
+        EnableWindow(
+            GetDlgItem(hwnd, ID_CHK_LORE as i32),
+            if enabled && st.has_text && st.has_lore && text_checked {
+                1
+            } else {
+                0
+            },
         );
         EnableWindow(
             GetDlgItem(hwnd, ID_CHK_VOICE as i32),
@@ -366,6 +379,11 @@ fn start_install(hwnd: HWND) {
         SendMessageW(GetDlgItem(hwnd, ID_CHK_TEXT as i32), BM_GETCHECK, 0, 0) as usize
             == BST_CHECKED
     };
+    let install_lore_ru = install_text
+        && unsafe {
+            SendMessageW(GetDlgItem(hwnd, ID_CHK_LORE as i32), BM_GETCHECK, 0, 0) as usize
+                == BST_CHECKED
+        };
     let install_voice = unsafe {
         SendMessageW(GetDlgItem(hwnd, ID_CHK_VOICE as i32), BM_GETCHECK, 0, 0) as usize
             == BST_CHECKED
@@ -406,6 +424,7 @@ fn start_install(hwnd: HWND) {
         game_dir,
         data_dir,
         install_text,
+        install_lore_ru,
         install_voice,
         create_backup,
     };
@@ -514,6 +533,16 @@ unsafe extern "system" fn wnd_proc(
                     set_window_text(GetDlgItem(hwnd, ID_EDIT_PATH as i32), &dir);
                 }
                 return 0;
+            } else if id == ID_CHK_TEXT {
+                let st = STATE.get().unwrap().lock().unwrap();
+                let text_checked =
+                    SendMessageW(GetDlgItem(hwnd, ID_CHK_TEXT as i32), BM_GETCHECK, 0, 0) as usize
+                        == BST_CHECKED;
+                EnableWindow(
+                    GetDlgItem(hwnd, ID_CHK_LORE as i32),
+                    if text_checked && st.has_lore { 1 } else { 0 },
+                );
+                return 0;
             } else if id == ID_BTN_INSTALL {
                 start_install(hwnd);
                 return 0;
@@ -574,6 +603,7 @@ fn run_cli(args: &[String]) -> i32 {
         let game_dir = PathBuf::from(&args[2]);
         let mut data_dir = find_data_dir();
         let mut install_text = true;
+        let mut install_lore_ru = true;
         let mut install_voice = true;
         let mut create_backup = true;
         let mut i = 3;
@@ -585,6 +615,10 @@ fn run_cli(args: &[String]) -> i32 {
                 }
                 "--no-text" => {
                     install_text = false;
+                    i += 1;
+                }
+                "--no-lore-ru" => {
+                    install_lore_ru = false;
                     i += 1;
                 }
                 "--no-voice" => {
@@ -602,6 +636,7 @@ fn run_cli(args: &[String]) -> i32 {
             game_dir,
             data_dir,
             install_text,
+            install_lore_ru,
             install_voice,
             create_backup,
         };
@@ -644,6 +679,12 @@ fn main() {
         .join("pc")
         .join("Localizedint.lbf")
         .is_file();
+    let has_lore = data_dir
+        .join("text")
+        .join("ContentBaked")
+        .join("pc")
+        .join("Localizedint_lore_ru.lbf")
+        .is_file();
     let has_voice = data_dir
         .join("voice")
         .join("ContentBaked")
@@ -655,6 +696,7 @@ fn main() {
     let _ = STATE.set(Arc::new(Mutex::new(SharedState {
         data_dir: data_dir.clone(),
         has_text,
+        has_lore,
         has_voice,
         busy: false,
         pending_logs: Vec::new(),
@@ -701,7 +743,7 @@ fn main() {
         let s = |v: i32| (v * dpi + 48) / 96;
 
         let win_w = s(640);
-        let win_h = s(610);
+        let win_h = s(634);
         let scr_w = GetSystemMetrics(0);
         let scr_h = GetSystemMetrics(1);
         let win_x = (scr_w - win_w) / 2;
@@ -764,15 +806,21 @@ fn main() {
         make_ctrl(0, "BUTTON", "Обзор...", BS_PUSHBUTTON | WS_TABSTOP, 520, 61, 88, 26, ID_BTN_BROWSE, font_norm);
 
         // Components Group
-        make_ctrl(0, "BUTTON", "Компоненты установки", BS_GROUPBOX | WS_GROUP, 16, 98, 592, 98, 0, font_norm);
+        make_ctrl(0, "BUTTON", "Компоненты установки", BS_GROUPBOX | WS_GROUP, 16, 98, 592, 122, 0, font_norm);
         let chk_text = make_ctrl(0, "BUTTON", "Перевод текста и интерфейса", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 120, 560, 20, ID_CHK_TEXT, font_norm);
-        let chk_voice = make_ctrl(0, "BUTTON", "Русская озвучка и видеоролики", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 144, 560, 20, ID_CHK_VOICE, font_norm);
-        let chk_bak = make_ctrl(0, "BUTTON", "Создать резервную копию (для полного отката)", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 168, 560, 20, ID_CHK_BACKUP, font_norm);
+        let chk_lore = make_ctrl(0, "BUTTON", "Перевод новых дневников и газет (Legacy Edition)", BS_AUTOCHECKBOX | WS_TABSTOP, 50, 144, 540, 20, ID_CHK_LORE, font_norm);
+        let chk_voice = make_ctrl(0, "BUTTON", "Русская озвучка и видеоролики", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 168, 560, 20, ID_CHK_VOICE, font_norm);
+        let chk_bak = make_ctrl(0, "BUTTON", "Создать резервную копию (для полного отката)", BS_AUTOCHECKBOX | WS_TABSTOP, 30, 192, 560, 20, ID_CHK_BACKUP, font_norm);
 
         if has_text {
             SendMessageW(chk_text, BM_SETCHECK, BST_CHECKED, 0);
         } else {
             EnableWindow(chk_text, 0);
+        }
+        if has_text && has_lore {
+            SendMessageW(chk_lore, BM_SETCHECK, BST_CHECKED, 0);
+        } else {
+            EnableWindow(chk_lore, 0);
         }
         if has_voice {
             SendMessageW(chk_voice, BM_SETCHECK, BST_CHECKED, 0);
@@ -782,7 +830,7 @@ fn main() {
         SendMessageW(chk_bak, BM_SETCHECK, BST_CHECKED, 0);
 
         // Credits & Info Group
-        make_ctrl(0, "BUTTON", "Авторы и информация", BS_GROUPBOX, 16, 206, 592, 206, 0, font_norm);
+        make_ctrl(0, "BUTTON", "Авторы и информация", BS_GROUPBOX, 16, 230, 592, 206, 0, font_norm);
         let credits = concat!(
             "ПЕРЕВОД ТЕКСТА И ИНТЕРФЕЙСА (версия 1.21):\r\n",
             "  • Команда: ZoG Forum Team (zoneofgames.ru)\r\n",
@@ -793,7 +841,8 @@ fn main() {
             "  • Техническая адаптация под BioShock 2 Remastered: Siberian GRemlin (Siberian-Studio.RU)\r\n",
             "\r\n",
             "ИСПРАВЛЕНИЯ ДЛЯ BIOSHOCK 2: LEGACY EDITION (2026):\r\n",
-            "  • Автоочистка 26 несовместимых кэшей .swf.gsc (устраняет вылеты при загрузке сохранений и открытии карт/HUD, сохраняя русский интерфейс).\r\n",
+            "  • Очистка кэша fonts.swf.gsc с полным сохранением интерфейса Legacy Edition (вкладка «Материалы», скины, настройки).\r\n",
+            "  • Опциональный русский перевод 15 новых дневников, газет и раздела «Материалы» Legacy Edition.\r\n",
             "  • Умное слияние LocalizedPrefixMap.pmp: русская озвучка основной игры без поломки индексов DLC (Minerva's Den и др.) и без перезаписи при установке только текста.\r\n",
             "  • Патчинг только русской дорожки (track 0) в 38 роликах BinkMovies\\*.bik без перезаписи видеопотока.\r\n",
             "\r\n",
@@ -805,7 +854,7 @@ fn main() {
             credits,
             ES_LEFT | ES_MULTILINE | ES_READONLY | WS_VSCROLL,
             28,
-            226,
+            250,
             568,
             174,
             ID_EDIT_CREDITS,
@@ -813,7 +862,7 @@ fn main() {
         );
 
         // Progress + Log
-        let pb = make_ctrl(0, "msctls_progress32", "", 0, 16, 422, 592, 18, ID_PROGRESS, font_norm);
+        let pb = make_ctrl(0, "msctls_progress32", "", 0, 16, 446, 592, 18, ID_PROGRESS, font_norm);
         SendMessageW(pb, PBM_SETRANGE32, 0, 100);
 
         let init_log = if !has_text && !has_voice {
@@ -827,7 +876,7 @@ fn main() {
             &init_log,
             ES_LEFT | ES_MULTILINE | ES_AUTOVSCROLL | ES_READONLY | WS_VSCROLL,
             16,
-            448,
+            472,
             592,
             72,
             ID_EDIT_LOG,
@@ -835,8 +884,8 @@ fn main() {
         );
 
         // Action Buttons
-        make_ctrl(0, "BUTTON", "Установить", BS_DEFPUSHBUTTON | WS_TABSTOP, 352, 530, 124, 30, ID_BTN_INSTALL, font_norm);
-        make_ctrl(0, "BUTTON", "Удалить (откат)", BS_PUSHBUTTON | WS_TABSTOP, 484, 530, 124, 30, ID_BTN_UNINSTALL, font_norm);
+        make_ctrl(0, "BUTTON", "Установить", BS_DEFPUSHBUTTON | WS_TABSTOP, 352, 554, 124, 30, ID_BTN_INSTALL, font_norm);
+        make_ctrl(0, "BUTTON", "Удалить (откат)", BS_PUSHBUTTON | WS_TABSTOP, 484, 554, 124, 30, ID_BTN_UNINSTALL, font_norm);
 
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
