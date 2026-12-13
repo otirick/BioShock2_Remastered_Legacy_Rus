@@ -1,0 +1,23 @@
+# Localized binary assets (do not commit copyrighted game/localization files)
+assets/
+data/
+dist/
+*.exe
+*.pak
+*.fsb
+*.bik
+*.swf
+*.gsc
+*.lbf
+*.pmp
+
+# Rust build artifacts
+target/
+
+# Python / OS / Logs
+__pycache__/
+*.pyc
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
