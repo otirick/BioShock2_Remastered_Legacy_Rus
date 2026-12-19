@@ -390,6 +390,202 @@ where
     Ok(patched)
 }
 
+fn patch_bs2_map_swf_bytes(data: &mut [u8]) -> Result<usize, String> {
+    if data.len() < 12 || &data[0..3] != b"FWS" {
+        return Ok(0);
+    }
+    let stage_nbits = (data[8] >> 3) as usize;
+    let stage_rect_bytes = (5 + 4 * stage_nbits + 7) / 8;
+    let mut pos = 8 + stage_rect_bytes + 4;
+    if pos > data.len() {
+        return Ok(0);
+    }
+
+    let mut patched = 0usize;
+
+    while pos + 2 <= data.len() {
+        let tc_len = read_u16_le(data, pos)?;
+        let tag_code = tc_len >> 6;
+        let mut tag_len = (tc_len & 0x3F) as usize;
+        let mut hdr_size = 2usize;
+        if tag_len == 0x3F {
+            if pos + 6 > data.len() {
+                break;
+            }
+            tag_len = read_u32_le(data, pos + 2)? as usize;
+            hdr_size = 6;
+        }
+        let data_start = pos + hdr_size;
+        let data_end = match data_start.checked_add(tag_len) {
+            Some(end) if end <= data.len() => end,
+            _ => break,
+        };
+
+        if tag_code == 37 && tag_len >= 5 {
+            let mut fh_patch: Option<(usize, u16)> = None;
+            let mut lead_patch: Option<(usize, i16)> = None;
+
+            {
+                let td = &data[data_start..data_end];
+                let r_nbits = (td[2] >> 3) as usize;
+                let r_bytes = (5 + 4 * r_nbits + 7) / 8;
+                let mut p = 2 + r_bytes;
+                if p + 2 <= td.len() {
+                    let b0 = td[p];
+                    let b1 = td[p + 1];
+                    p += 2;
+                    let has_color = (b0 & 0x04) != 0;
+                    let has_maxlen = (b0 & 0x02) != 0;
+                    let has_font = (b0 & 0x01) != 0;
+                    let has_font_class = (b1 & 0x80) != 0;
+                    let has_layout = (b1 & 0x20) != 0;
+
+                    let mut ok = true;
+                    if has_font {
+                        if p + 2 <= td.len() {
+                            p += 2;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                    if ok && has_font_class {
+                        if let Some(nul) = td[p..].iter().position(|&b| b == 0) {
+                            p += nul + 1;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                    let mut fh_off = None;
+                    let mut fh = 0u16;
+                    if ok && has_font {
+                        if p + 2 <= td.len() {
+                            fh_off = Some(p);
+                            fh = u16::from_le_bytes([td[p], td[p + 1]]);
+                            p += 2;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                    if ok && has_color {
+                        p += 4;
+                    }
+                    if ok && has_maxlen {
+                        p += 2;
+                    }
+                    let mut lead_off = None;
+                    let mut leading = 0i16;
+                    if ok && has_layout {
+                        if p + 9 <= td.len() {
+                            lead_off = Some(p + 7);
+                            leading = i16::from_le_bytes([td[p + 7], td[p + 8]]);
+                            p += 9;
+                        } else {
+                            ok = false;
+                        }
+                    }
+                    if ok && p < td.len() {
+                        if let Some(nul) = td[p..].iter().position(|&b| b == 0) {
+                            let vl = String::from_utf8_lossy(&td[p..p + nul]).to_ascii_lowercase();
+                            let is_legend = matches!(
+                                vl.as_str(),
+                                "healthstation"
+                                    | "vendingmachine"
+                                    | "genebank"
+                                    | "securityshutoff"
+                                    | "gatherersgarden"
+                                    | "ammobandito"
+                                    | "littlesister"
+                                    | "vent"
+                                    | "adam"
+                                    | "hideyhole"
+                            );
+                            if is_legend {
+                                if let Some(fo) = fh_off {
+                                    if fh > 210 {
+                                        fh_patch = Some((fo, 210));
+                                    }
+                                }
+                                if let Some(lo) = lead_off {
+                                    if leading != -40 {
+                                        lead_patch = Some((lo, -40));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut changed = false;
+            if let Some((off, new_fh)) = fh_patch {
+                data[data_start + off..data_start + off + 2].copy_from_slice(&new_fh.to_le_bytes());
+                changed = true;
+            }
+            if let Some((off, new_lead)) = lead_patch {
+                data[data_start + off..data_start + off + 2]
+                    .copy_from_slice(&new_lead.to_le_bytes());
+                changed = true;
+            }
+            if changed {
+                patched += 1;
+            }
+        }
+
+        pos = data_end;
+        if tag_code == 0 {
+            break;
+        }
+    }
+
+    Ok(patched)
+}
+
+fn patch_bs2_map_swfs(
+    dst_fm: &Path,
+    bak_fm: &Path,
+    create_backup: bool,
+) -> Result<usize, String> {
+    let mut map_files: Vec<(String, PathBuf)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(dst_fm) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() {
+                if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+                    let low = name.to_ascii_lowercase();
+                    if low.starts_with("maps") && low.ends_with(".swf") {
+                        map_files.push((name.to_string(), p));
+                    }
+                }
+            }
+        }
+    }
+    map_files.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut total_files = 0usize;
+    for (fname, dst_swf) in map_files {
+        let mut data =
+            fs::read(&dst_swf).map_err(|e| format!("Чтение {}: {}", dst_swf.display(), e))?;
+        let n = patch_bs2_map_swf_bytes(&mut data)?;
+        if n > 0 {
+            if create_backup {
+                backup_file_if_missing(&dst_swf, &bak_fm.join(&fname))?;
+            }
+            atomic_write(&dst_swf, &data)?;
+            total_files += 1;
+        }
+        let gsc_name = format!("{}.gsc", fname);
+        let dst_gsc = dst_fm.join(&gsc_name);
+        if dst_gsc.exists() {
+            if create_backup {
+                backup_file_if_missing(&dst_gsc, &bak_fm.join(&gsc_name))?;
+            }
+            fs::remove_file(&dst_gsc)
+                .map_err(|e| format!("Ошибка удаления кэша {}: {}", gsc_name, e))?;
+        }
+    }
+    Ok(total_files)
+}
+
 pub fn run_install<F>(opts: &InstallOptions, on_progress: F) -> Result<(), String>
 where
     F: Fn(u32, &str),
@@ -463,9 +659,14 @@ where
                     .map_err(|e| format!("Ошибка удаления кэша {}: {}", gsc_name, e))?;
             }
         }
+        on_progress(25, "Адаптация шрифтов на картах (maps*.swf)...");
+        let patched_maps = patch_bs2_map_swfs(&dst_fm, &bak_fm, opts.create_backup)?;
         on_progress(
             30,
-            "Перевод текста и шрифтов установлен (кэш fonts.swf.gsc очищен, интерфейс Legacy Edition сохранён).",
+            &format!(
+                "Перевод текста и шрифтов установлен (карты: {} файл., кэши .swf.gsc очищены, интерфейс Legacy Edition сохранён).",
+                patched_maps
+            ),
         );
     }
 
